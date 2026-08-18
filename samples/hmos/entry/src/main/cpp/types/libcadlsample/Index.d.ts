@@ -1,0 +1,9 @@
+export const startLoopback: (dumpDir: string) => boolean;
+export const stopLoopback: () => void;
+export const startTone: () => boolean;
+export const stopTone: () => void;
+export const setDumpEnabled: (enabled: boolean) => void;
+export const isLoopbackActive: () => boolean;
+export const isToneActive: () => boolean;
+export const getLevel: () => number;
+export const getStatus: () => string;

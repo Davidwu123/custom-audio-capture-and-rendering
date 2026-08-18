@@ -1,0 +1,51 @@
+# Build outputs
+build/
+out/
+cmake-build-*/
+.cxx/
+externalNativeBuild/
+
+# Xcode / iOS
+DerivedData/
+*.xcuserstate
+xcuserdata/
+*.ipa
+*.dSYM.zip
+*.dSYM
+
+# Android / Gradle
+.gradle/
+local.properties
+*.apk
+*.aab
+captures/
+
+# HarmonyOS / hvigor
+oh_modules/
+.hvigor/
+.cxx/
+*.hap
+
+# IDE / editor
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Secrets & local config
+.env
+.env.*
+*.keystore
+*.jks
+
+# AI local config
+.claude/settings.local.json
+
+# Test / coverage artifacts
+Testing/
+coverage/
+reports/

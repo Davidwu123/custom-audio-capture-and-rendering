@@ -1,0 +1,33 @@
+name: host-tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  host-tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure and build
+        run: cmake -S . -B build/host -DCMAKE_BUILD_TYPE=Debug -DCADL_AUDIO_BACKEND=STUB
+      - name: Build
+        run: cmake --build build/host --config Debug -j
+      - name: Test
+        run: ctest --test-dir build/host --output-on-failure -C Debug
+
+  asan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure and build (ASan)
+        run: cmake -S . -B build/host-asan -DCMAKE_BUILD_TYPE=Debug -DCADL_ENABLE_ASAN=ON
+      - name: Build
+        run: cmake --build build/host-asan -j
+      - name: Test
+        run: ctest --test-dir build/host-asan --output-on-failure

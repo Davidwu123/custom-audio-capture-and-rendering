@@ -1,0 +1,9 @@
+---
+Language: Cpp
+BasedOnStyle: Google
+ColumnLimit: 120
+---
+Language: ObjC
+BasedOnStyle: LLVM
+ColumnLimit: 120
+ObjCSpaceAfterProperty: true

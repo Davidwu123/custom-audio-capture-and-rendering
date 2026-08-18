@@ -1,0 +1,22 @@
+name: ios-build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-simulator:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build library
+        run: ./samples/ios/scripts/build-lib.sh iphonesimulator arm64
+      - name: Build sample app
+        run: |
+          xcodebuild build \
+            -project samples/ios/CadlSample.xcodeproj \
+            -scheme CadlSample \
+            -destination 'generic/platform=iOS Simulator' \
+            -configuration Debug \
+            CODE_SIGNING_ALLOWED=NO

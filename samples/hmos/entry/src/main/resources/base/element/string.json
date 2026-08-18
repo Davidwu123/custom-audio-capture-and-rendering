@@ -1,0 +1,20 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "cadl sample entry module"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "cadl audio device sample"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "cadl sample"
+    },
+    {
+      "name": "mic_permission_reason",
+      "value": "Used for the audio capture and loopback demo."
+    }
+  ]
+}

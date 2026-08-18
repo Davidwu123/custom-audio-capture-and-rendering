@@ -1,0 +1,228 @@
+#!/bin/bash
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+DEFAULT_DEVECO_SDK_HOME="/Applications/DevEco-Studio.app/Contents/sdk"
+DEFAULT_OHOS_SDK="$DEFAULT_DEVECO_SDK_HOME/default/openharmony"
+DEFAULT_HVIGORW_BIN="/Applications/DevEco-Studio.app/Contents/tools/hvigor/bin/hvigorw"
+DEFAULT_OHPM_BIN="/Applications/DevEco-Studio.app/Contents/tools/ohpm/bin/ohpm"
+
+DEVECO_SDK_HOME="${DEVECO_SDK_HOME:-$DEFAULT_DEVECO_SDK_HOME}"
+HMOS_SDK="${HMOS_SDK:-$DEVECO_SDK_HOME}"
+OHOS_SDK="${OHOS_SDK:-$DEVECO_SDK_HOME/default/openharmony}"
+HVIGORW_BIN="${HVIGORW:-$DEFAULT_HVIGORW_BIN}"
+OHPM_BIN="${OHPM:-$DEFAULT_OHPM_BIN}"
+
+if [ ! -d "$DEVECO_SDK_HOME" ]; then
+  DEVECO_SDK_HOME="$DEFAULT_DEVECO_SDK_HOME"
+fi
+
+if [ ! -d "$HMOS_SDK" ]; then
+  HMOS_SDK="$DEVECO_SDK_HOME"
+fi
+
+if [ ! -d "$OHOS_SDK" ]; then
+  OHOS_SDK="$DEFAULT_OHOS_SDK"
+fi
+
+if [ ! -x "$HVIGORW_BIN" ]; then
+  HVIGORW_BIN="$DEFAULT_HVIGORW_BIN"
+fi
+
+if [ ! -x "$OHPM_BIN" ]; then
+  OHPM_BIN="$DEFAULT_OHPM_BIN"
+fi
+
+if [ ! -x "$HVIGORW_BIN" ]; then
+  echo "ERROR: hvigorw not found: $HVIGORW_BIN"
+  exit 1
+fi
+
+if [ ! -d "$DEVECO_SDK_HOME" ]; then
+  echo "ERROR: DEVECO_SDK_HOME does not exist: $DEVECO_SDK_HOME"
+  exit 1
+fi
+
+if [ ! -d "$OHOS_SDK" ]; then
+  echo "ERROR: OHOS_SDK does not exist: $OHOS_SDK"
+  exit 1
+fi
+
+export DEVECO_SDK_HOME
+export HMOS_SDK
+export OHOS_SDK
+
+LOCK_ROOT="$SCRIPT_DIR/.hvigor"
+LOCK_DIR="$LOCK_ROOT/codex-hvigor.lock"
+LOCK_TIMEOUT_SECONDS="${HMOS_HVIGOR_LOCK_TIMEOUT_SECONDS:-120}"
+TASK_TIMEOUT_SECONDS="${HMOS_HVIGOR_TASK_TIMEOUT_SECONDS:-180}"
+SKIP_OHPM_INSTALL="${HMOS_SKIP_OHPM_INSTALL:-0}"
+TEST_COVERAGE="${HMOS_HVIGOR_TEST_COVERAGE:-0}"
+LOCK_WAITED_SECONDS=0
+HVIGOR_CHILD_PID=""
+PROJECT_TEST_PATH="$SCRIPT_DIR/entry/.test/"
+
+mkdir -p "$LOCK_ROOT"
+
+cleanup_lock() {
+  if [ -f "$LOCK_DIR/pid" ] && [ "$(cat "$LOCK_DIR/pid" 2>/dev/null || true)" = "$$" ]; then
+    rm -f "$LOCK_DIR/pid" "$LOCK_DIR/started_at" "$LOCK_DIR/command"
+    rmdir "$LOCK_DIR" 2>/dev/null || true
+  fi
+}
+
+kill_process_tree() {
+  local root_pid="$1"
+  if [ -z "$root_pid" ] || ! kill -0 "$root_pid" 2>/dev/null; then
+    return
+  fi
+
+  local children
+  children="$(pgrep -P "$root_pid" 2>/dev/null || true)"
+  local child
+  for child in $children; do
+    kill_process_tree "$child"
+  done
+  kill "$root_pid" 2>/dev/null || true
+}
+
+cleanup_child_and_lock() {
+  if [ -n "$HVIGOR_CHILD_PID" ] && kill -0 "$HVIGOR_CHILD_PID" 2>/dev/null; then
+    kill_process_tree "$HVIGOR_CHILD_PID"
+  fi
+  cleanup_project_test_previewer
+  cleanup_lock
+}
+
+cleanup_project_test_previewer() {
+  local pids
+  pids="$(ps -axo pid=,command= | awk -v marker="$PROJECT_TEST_PATH" 'index($0, "Previewer") > 0 && index($0, marker) > 0 {print $1}')"
+  local pid
+  for pid in $pids; do
+    if kill -0 "$pid" 2>/dev/null; then
+      echo "Cleaning orphan HMOS test Previewer pid=$pid"
+      kill "$pid" 2>/dev/null || true
+    fi
+  done
+}
+
+print_process_tree() {
+  local root_pid="$1"
+  if [ -z "$root_pid" ] || ! kill -0 "$root_pid" 2>/dev/null; then
+    return
+  fi
+
+  ps -p "$root_pid" -o pid=,ppid=,stat=,etime=,command= 2>/dev/null || true
+  local children
+  children="$(pgrep -P "$root_pid" 2>/dev/null || true)"
+  local child
+  for child in $children; do
+    print_process_tree "$child"
+  done
+}
+
+trap cleanup_child_and_lock EXIT INT TERM
+
+while ! mkdir "$LOCK_DIR" 2>/dev/null; do
+  LOCK_PID="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
+  if [ -z "$LOCK_PID" ] && [ "$LOCK_WAITED_SECONDS" -ge 2 ]; then
+    rm -f "$LOCK_DIR/pid" "$LOCK_DIR/started_at" "$LOCK_DIR/command"
+    rmdir "$LOCK_DIR" 2>/dev/null || true
+    continue
+  fi
+  if [ -n "$LOCK_PID" ] && ! kill -0 "$LOCK_PID" 2>/dev/null; then
+    rm -f "$LOCK_DIR/pid" "$LOCK_DIR/started_at" "$LOCK_DIR/command"
+    rmdir "$LOCK_DIR" 2>/dev/null || true
+    continue
+  fi
+  if [ "$LOCK_WAITED_SECONDS" -ge "$LOCK_TIMEOUT_SECONDS" ]; then
+    echo "ERROR: hvigor lock timeout after ${LOCK_TIMEOUT_SECONDS}s: $LOCK_DIR"
+    if [ -n "$LOCK_PID" ]; then
+      echo "       lock owner pid: $LOCK_PID"
+      echo "       lock owner command:"
+      ps -p "$LOCK_PID" -o pid=,ppid=,stat=,etime=,command= 2>/dev/null || true
+    fi
+    if [ -f "$LOCK_DIR/command" ]; then
+      echo "       lock command: $(cat "$LOCK_DIR/command" 2>/dev/null || true)"
+    fi
+    if [ -f "$LOCK_DIR/started_at" ]; then
+      echo "       lock started_at: $(cat "$LOCK_DIR/started_at" 2>/dev/null || true)"
+    fi
+    exit 1
+  fi
+  if [ "$LOCK_WAITED_SECONDS" -eq 0 ]; then
+    echo "Waiting for another proj.hmos hvigor task to finish..."
+  fi
+  sleep 1
+  LOCK_WAITED_SECONDS=$((LOCK_WAITED_SECONDS + 1))
+done
+
+echo "$$" > "$LOCK_DIR/pid"
+date +%s > "$LOCK_DIR/started_at"
+printf '%q ' "$0" "$@" > "$LOCK_DIR/command"
+
+if [ "$SKIP_OHPM_INSTALL" != "1" ] && [ -x "$OHPM_BIN" ]; then
+  "$OHPM_BIN" install --all --registry=https://ohpm.openharmony.cn/ohpm/ >/dev/null 2>&1 || true
+fi
+
+cd "$SCRIPT_DIR"
+cleanup_project_test_previewer
+
+HVIGOR_ARGS=("$@")
+HAS_NO_DAEMON=0
+HAS_NO_PARALLEL=0
+HAS_NO_INCREMENTAL=0
+HAS_TEST_TASK=0
+HAS_COVERAGE_PROP=0
+for arg in "${HVIGOR_ARGS[@]}"; do
+  if [ "$arg" = "--no-daemon" ]; then
+    HAS_NO_DAEMON=1
+  elif [ "$arg" = "--no-parallel" ]; then
+    HAS_NO_PARALLEL=1
+  elif [ "$arg" = "--no-incremental" ]; then
+    HAS_NO_INCREMENTAL=1
+  elif [ "$arg" = "test" ]; then
+    HAS_TEST_TASK=1
+  elif [ "$arg" = "coverage=true" ] || [ "$arg" = "coverage=false" ] || [ "$arg" = "ohos-test-coverage=true" ] || [ "$arg" = "ohos-test-coverage=false" ]; then
+    HAS_COVERAGE_PROP=1
+  fi
+done
+if [ "$HAS_NO_DAEMON" -eq 0 ]; then
+  HVIGOR_ARGS=("--no-daemon" "${HVIGOR_ARGS[@]}")
+fi
+if [ "$HAS_NO_PARALLEL" -eq 0 ]; then
+  HVIGOR_ARGS=("--no-parallel" "${HVIGOR_ARGS[@]}")
+fi
+if [ "$HAS_NO_INCREMENTAL" -eq 0 ]; then
+  HVIGOR_ARGS=("--no-incremental" "${HVIGOR_ARGS[@]}")
+fi
+if [ "$HAS_TEST_TASK" -eq 1 ] && [ "$HAS_COVERAGE_PROP" -eq 0 ] && [ "$TEST_COVERAGE" != "1" ]; then
+  HVIGOR_ARGS=("-p" "coverage=false" "${HVIGOR_ARGS[@]}")
+fi
+
+"$HVIGORW_BIN" "${HVIGOR_ARGS[@]}" &
+HVIGOR_CHILD_PID="$!"
+START_SECONDS="$(date +%s)"
+
+while kill -0 "$HVIGOR_CHILD_PID" 2>/dev/null; do
+  NOW_SECONDS="$(date +%s)"
+  ELAPSED_SECONDS=$((NOW_SECONDS - START_SECONDS))
+  if [ "$ELAPSED_SECONDS" -ge "$TASK_TIMEOUT_SECONDS" ]; then
+    echo "ERROR: hvigor task timeout after ${TASK_TIMEOUT_SECONDS}s"
+    echo "       child pid: $HVIGOR_CHILD_PID"
+    echo "       command: $HVIGORW_BIN ${HVIGOR_ARGS[*]}"
+    echo "       process tree:"
+    print_process_tree "$HVIGOR_CHILD_PID"
+    kill_process_tree "$HVIGOR_CHILD_PID"
+    wait "$HVIGOR_CHILD_PID" 2>/dev/null || true
+    HVIGOR_CHILD_PID=""
+    exit 124
+  fi
+  sleep 1
+done
+
+wait "$HVIGOR_CHILD_PID"
+EXIT_CODE="$?"
+HVIGOR_CHILD_PID=""
+exit "$EXIT_CODE"
